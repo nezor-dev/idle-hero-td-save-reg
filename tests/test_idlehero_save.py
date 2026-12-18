@@ -1,0 +1,228 @@
+import base64
+import gzip
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+import idlehero_save as tool  # noqa: E402
+
+
+def hex_ascii(value: str) -> str:
+    data = value.encode("utf-8") + b"\x00"
+    return "hex:" + ",".join(f"{b:02x}" for b in data)
+
+
+def make_reg_text(save_obj: dict, extra_entries: list[str] | None = None) -> str:
+    compressed = gzip.compress(
+        json.dumps(save_obj, separators=(",", ":")).encode("utf-8"), mtime=0
+    )
+    b64 = base64.b64encode(compressed) + b"\x00"
+    prefix = f'"{tool.NEW_USER_DATA_NAME}"=hex:{b64[0]:02x}'
+    lines = [
+        "WINE REGISTRY Version 2",
+        ";; All keys relative to \\\\User\\\\S-1-5-21-0-0-0-1000",
+        "",
+        "[Software\\\\Swell Games LLC\\\\IdleHeroTD] 1797558977",
+        '"HighestWave_h1358383212"=dword:0000007b',
+        '"Prestiges_h708056221"=dword:00000007',
+        f'"83d0696a-bc69-423c-9409-8cd06a9c69e2.default.unity.services.authentication.player_id_h2000820817"={hex_ascii("player-abc-123")}',
+        f'"83d0696a-bc69-423c-9409-8cd06a9c69e2.default.unity.services.authentication.player_name_h1345282139"={hex_ascii("Nezor#6092")}',
+        f'"83d0696a-bc69-423c-9409-8cd06a9c69e2.default.unity.services.authentication.session_token_h3964455178"={hex_ascii("secret-session-token")}',
+        f'"unity.cloud_userid_h2665564582"={hex_ascii("cloud-user-999")}',
+        f'"unity_connect.session_id_h4145606137"={hex_ascii("unity-session-777")}',
+        f'"unity_connect.installation_id_h932087899"={hex_ascii("install-555")}',
+        f'"UnityInstallationId_h2692649995"={hex_ascii("install-555")}',
+        f'"Language_h3872303031"={hex_ascii("en")}',
+    ]
+    if extra_entries:
+        lines.extend(extra_entries)
+    lines.extend(tool.format_hex_value(tool.NEW_USER_DATA_NAME, b64))
+    lines.extend([
+        "",
+        "[Software\\\\Other\\\\Thing] 123",
+        '"Unrelated"=dword:00000001',
+        "",
+    ])
+    return "\n".join(lines)
+
+
+SAMPLE_SAVE = {
+    "playerName": "Nezor",
+    "lastDeviceIdentifier": "deadbeef-device-id",
+    "resGold": 123,
+    "onMapNum": 1,
+    "prestigeUltimusTokens": 10,
+}
+
+
+class FakeRegMixin:
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.reg = self.root / "user.reg"
+        self.reg.write_text(make_reg_text(SAMPLE_SAVE), encoding="utf-8")
+        self.backups = self.root / "backups"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def extract(self, *extra_args):
+        out = self.root / "out"
+        rc = tool.main(
+            [
+                "extract",
+                "--reg",
+                str(self.reg),
+                "--out",
+                str(out),
+                *extra_args,
+            ]
+        )
+        self.assertEqual(rc, 0)
+        return out
+
+    def decoded_live_save(self):
+        lines = tool.split_lines(tool.read_text(self.reg))
+        entries = tool.parse_registry_entries(lines)
+        entry = tool.get_entry(entries, tool.NEW_USER_DATA_NAME)
+        return tool.decode_save_blob(entry.data)
+
+
+class ExtractTests(FakeRegMixin, unittest.TestCase):
+    def test_extract_obfuscates_identity_by_default(self):
+        out = self.extract()
+        save_json = (out / "save_decoded.json").read_text(encoding="utf-8")
+        decoded = json.loads(save_json)
+        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
+        self.assertEqual(
+            decoded["lastDeviceIdentifier"],
+            "<OBFUSCATED:lastDeviceIdentifier>",
+        )
+        self.assertEqual(decoded["resGold"], 123)
+        self.assertEqual(decoded["prestigeUltimusTokens"], 10)
+
+        readable = (out / "IdleHeroTD-key-readable.txt").read_text(
+            encoding="utf-8"
+        )
+        reg_export = (out / "IdleHeroTD-HKCU.reg").read_text(
+            encoding="utf-8"
+        )
+        for secret in (
+            "Nezor",
+            "deadbeef-device-id",
+            "player-abc-123",
+            "secret-session-token",
+            "cloud-user-999",
+            "unity-session-777",
+            "install-555",
+            "H4sI",
+        ):
+            self.assertNotIn(secret, save_json)
+            self.assertNotIn(secret, readable)
+            self.assertNotIn(secret, reg_export)
+
+    def test_no_obfuscate_explicit_opt_out_exports_raw(self):
+        out = self.extract("--no-obfuscate")
+        save_json = (out / "save_decoded.json").read_text(encoding="utf-8")
+        readable = (out / "IdleHeroTD-key-readable.txt").read_text(
+            encoding="utf-8"
+        )
+        decoded = json.loads(save_json)
+        self.assertEqual(decoded["playerName"], "Nezor")
+        self.assertEqual(decoded["lastDeviceIdentifier"], "deadbeef-device-id")
+        self.assertIn("Nezor", readable)
+        self.assertIn("secret-session-token", readable)
+
+    def test_obfuscate_none_disables(self):
+        out = self.extract("--obfuscate", "none")
+        decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
+        self.assertEqual(decoded["playerName"], "Nezor")
+
+    def test_custom_obfuscate_fields(self):
+        out = self.extract("--obfuscate", "resGold,lastDeviceIdentifier")
+        decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
+        self.assertEqual(decoded["resGold"], "<OBFUSCATED:resGold>")
+        self.assertEqual(
+            decoded["lastDeviceIdentifier"],
+            "<OBFUSCATED:lastDeviceIdentifier>",
+        )
+        self.assertEqual(decoded["playerName"], "Nezor")
+
+    def test_identity_preset_can_be_combined_with_fields(self):
+        out = self.extract("--obfuscate", "identity,resGold")
+        decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
+        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
+        self.assertEqual(decoded["resGold"], "<OBFUSCATED:resGold>")
+
+    def test_gameplay_token_fields_are_not_obfuscated_by_default(self):
+        out = self.extract()
+        decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
+        self.assertEqual(decoded["prestigeUltimusTokens"], 10)
+
+
+class ReadOnlyTests(FakeRegMixin, unittest.TestCase):
+    def test_extract_and_info_do_not_modify_registry(self):
+        before = self.reg.read_bytes()
+        self.extract()
+        with mock.patch("sys.stdout"):
+            rc = tool.main(["info", "--reg", str(self.reg)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.reg.read_bytes(), before)
+
+    def test_no_write_commands_exist(self):
+        parser = tool.build_parser()
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["apply", "save.json"])
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["set", "HighestWave", "123"])
+
+
+class DetectionTests(unittest.TestCase):
+    def test_auto_detects_registry_from_libraryfolders_vdf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            steam = home / ".local/share/Steam"
+            library = root / "SteamLibrary"
+            reg = library / "steamapps/compatdata/2897580/pfx/user.reg"
+            reg.parent.mkdir(parents=True)
+            reg.write_text(make_reg_text(SAMPLE_SAVE), encoding="utf-8")
+            vdf = steam / "steamapps/libraryfolders.vdf"
+            vdf.parent.mkdir(parents=True)
+            vdf.write_text(
+                '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"'
+                + str(library)
+                + '"\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                OS_HOME_PATCH = mock.patch.object(Path, "home", return_value=home)
+                with OS_HOME_PATCH:
+                    self.assertEqual(tool.find_user_reg(), reg.resolve())
+
+    def test_info_command_obeys_default_obfuscation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = Path(tmp) / "user.reg"
+            reg.write_text(make_reg_text(SAMPLE_SAVE), encoding="utf-8")
+            from io import StringIO
+            from contextlib import redirect_stdout
+
+            buffer = StringIO()
+            with redirect_stdout(buffer):
+                rc = tool.main(["info", "--reg", str(reg)])
+            self.assertEqual(rc, 0)
+            output = buffer.getvalue()
+            self.assertIn("Idle Hero TD", output)
+            self.assertIn("<OBFUSCATED:playerName>", output)
+            self.assertNotIn("Nezor", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

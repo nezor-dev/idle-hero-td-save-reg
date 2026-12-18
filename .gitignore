@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.bak
+out/
+idle-hero-td-save/
+.DS_Store
