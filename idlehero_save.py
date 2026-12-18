@@ -36,7 +36,7 @@ NEW_USER_DATA_NAME = "NewUserData_h991587992"
 # Keep token patterns specific: the game save contains many gameplay fields
 # with words like "Token" (e.g. prestigeUltimusTokens) that are not secrets.
 DEFAULT_IDENTITY_PATTERNS = [
-    "playerName",
+    "playerName*",
     "*player_name*",
     "*player_id*",
     "*playerId*",
@@ -144,8 +144,8 @@ def placeholder_for(name: str) -> str:
 
 
 def obfuscate_registry_name(name: str, patterns: list[str]) -> str:
-    """Hide account-like UUIDs embedded in identity-bearing entry names."""
-    if not patterns or not matches_any(name, patterns):
+    """Hide account-like UUIDs embedded in registry entry names."""
+    if not patterns:
         return name
     return re.sub(
         r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -153,6 +153,26 @@ def obfuscate_registry_name(name: str, patterns: list[str]) -> str:
         "OBFUSCATED-id",
         name,
     )
+
+
+def placeholder_value(name: str, value: Any) -> Any:
+    """Return a placeholder that keeps the original JSON value's type."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return 0
+    if isinstance(value, float):
+        return 0.0
+    if isinstance(value, str):
+        return placeholder_for(name)
+    if isinstance(value, list):
+        return [placeholder_value(name, item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: placeholder_value(str(key), child)
+            for key, child in value.items()
+        }
+    return None
 
 
 def obfuscate_json(value: Any, patterns: list[str]) -> Any:
@@ -163,7 +183,7 @@ def obfuscate_json(value: Any, patterns: list[str]) -> Any:
         out: dict[str, Any] = {}
         for key, child in value.items():
             if matches_any(str(key), patterns):
-                out[key] = placeholder_for(str(key))
+                out[key] = placeholder_value(str(key), child)
             else:
                 out[key] = obfuscate_json(child, patterns)
         return out
@@ -178,7 +198,10 @@ def obfuscate_json(value: Any, patterns: list[str]) -> Any:
 
 
 def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="surrogateescape", newline="")
+    with open(
+        path, encoding="utf-8", errors="surrogateescape", newline=""
+    ) as handle:
+        return handle.read()
 
 
 def split_lines(text: str) -> list[str]:
@@ -209,7 +232,7 @@ def find_section_bounds(lines: list[str]) -> tuple[int, int]:
 
 
 def _unescape_reg_name(name: str) -> str:
-    return name.replace(r"\"", '"').replace(r"\\", "\\")
+    return re.sub(r"\\([\\\"])", r"\1", name)
 
 
 def _escape_reg_name(name: str) -> str:
@@ -272,8 +295,19 @@ def parse_registry_entries(lines: list[str]) -> list[RegEntry]:
                 RegEntry(name, "str", block_start, index, raw=rhs)
             )
         else:
+            joined_other = rhs
+            while (
+                joined_other.rstrip().endswith("\\")
+                and index < end
+                and line_body(lines[index]).startswith((" ", "\t"))
+            ):
+                joined_other = (
+                    joined_other.rstrip()[:-1]
+                    + line_body(lines[index]).strip()
+                )
+                index += 1
             entries.append(
-                RegEntry(name, "other", block_start, index, raw=rhs)
+                RegEntry(name, "other", block_start, index, raw=joined_other)
             )
     return entries
 
@@ -409,10 +443,7 @@ def candidate_user_reg_paths() -> list[Path]:
 
     # Expand Steam libraries listed in libraryfolders.vdf.
     for root in list(roots):
-        for vdf in (
-            root / "steamapps/libraryfolders.vdf",
-            root / "steamapps/steamapps/libraryfolders.vdf",
-        ):
+        for vdf in (root / "steamapps/libraryfolders.vdf",):
             if vdf.is_file():
                 for library in _parse_library_folders(vdf):
                     if library.exists():
@@ -426,7 +457,11 @@ def candidate_user_reg_paths() -> list[Path]:
             if candidate.is_file():
                 return [candidate.resolve()]
         if env_path.name == APP_ID or (env_path / "pfx").is_dir():
-            add_root(env_path.parent.parent if env_path.name == APP_ID else env_path.parent)
+            add_root(
+                env_path.parent.parent.parent
+                if env_path.name == APP_ID
+                else env_path.parent
+            )
 
     candidates: list[Path] = []
     seen: set[str] = set()
@@ -477,7 +512,7 @@ def format_readable_registry(
     entries: list[RegEntry], patterns: list[str]
 ) -> str:
     lines = [
-        f"HKEY_CURRENT_USER\\Software\\Swell Games LLC\\IdleHeroTD",
+        "HKEY_CURRENT_USER\\Software\\Swell Games LLC\\IdleHeroTD",
         "=" * 100,
     ]
     for entry in entries:
@@ -517,7 +552,8 @@ def format_readable_registry(
             lines.append(f"    value: {value}")
         else:
             lines.append("    type: OTHER")
-            lines.append(f"    value: {entry.raw}")
+            value = placeholder_for(entry.name) if obfuscated else entry.raw
+            lines.append(f"    value: {value}")
     return "\n".join(lines) + "\n"
 
 
@@ -532,8 +568,9 @@ def format_windows_reg(entries: list[RegEntry], patterns: list[str]) -> str:
         output_name = obfuscate_registry_name(entry.name, patterns)
         if entry.kind == "dword":
             if obfuscated:
-                data = placeholder_for(entry.name).encode("utf-8") + b"\x00"
-                lines.extend(format_hex_value(output_name, data))
+                lines.append(
+                    f'"{_escape_reg_name(output_name)}"=dword:00000000'
+                )
             else:
                 lines.append(
                     f'"{_escape_reg_name(output_name)}"=dword:{entry.dword:08x}'
@@ -561,19 +598,29 @@ def format_windows_reg(entries: list[RegEntry], patterns: list[str]) -> str:
                     f'"{_escape_reg_name(output_name)}"={entry.raw}'
                 )
         else:
-            lines.append(
-                f'"{_escape_reg_name(output_name)}"={entry.raw}'
-            )
+            if obfuscated:
+                data = placeholder_for(entry.name).encode("utf-8") + b"\x00"
+                lines.extend(format_hex_value(output_name, data))
+            else:
+                lines.append(
+                    f'"{_escape_reg_name(output_name)}"={entry.raw}'
+                )
     return "\r\n".join(lines) + "\r\n"
 
 
-def write_private_file(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="")
+def write_private_bytes(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
     try:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+def write_private_file(path: Path, content: str) -> None:
+    write_private_bytes(path, content.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -581,11 +628,9 @@ def write_private_file(path: Path, content: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _load_registry(reg_path: Path) -> tuple[str, list[str], list[RegEntry]]:
-    text = read_text(reg_path)
-    lines = split_lines(text)
-    entries = parse_registry_entries(lines)
-    return text, lines, entries
+def _load_registry(reg_path: Path) -> list[RegEntry]:
+    lines = split_lines(read_text(reg_path))
+    return parse_registry_entries(lines)
 
 
 def cmd_path(args: argparse.Namespace) -> int:
@@ -609,7 +654,7 @@ def perform_extract(
     out_dir: Path,
     compact: bool = False,
 ) -> tuple[Path, Path, Path]:
-    _, _, entries = _load_registry(reg_path)
+    entries = _load_registry(reg_path)
     save_entry = get_entry(entries, NEW_USER_DATA_NAME)
     save_obj = decode_save_blob(save_entry.data or b"")
     exported = obfuscate_json(save_obj, patterns)
@@ -630,8 +675,10 @@ def perform_extract(
     write_private_file(
         readable_path, format_readable_registry(entries, patterns)
     )
-    write_private_file(
-        reg_export_path, format_windows_reg(entries, patterns)
+    reg_text = format_windows_reg(entries, patterns)
+    write_private_bytes(
+        reg_export_path,
+        b"\xff\xfe" + reg_text.encode("utf-16-le"),
     )
     return json_path, readable_path, reg_export_path
 
@@ -655,9 +702,9 @@ def cmd_extract(args: argparse.Namespace) -> int:
     print(f"Wrote {reg_export_path}")
     if patterns:
         print(
-            "Note: identity fields are obfuscated with safe placeholders by "
-            "default. The obfuscated .reg keeps a valid simulation save in "
-            "NewUserData and does not contain your real identity values."
+            "Note: known identity-named fields are obfuscated with safe "
+            "placeholders by default (best-effort; review before sharing). "
+            "The .reg keeps a valid simulation save in NewUserData."
         )
     return 0
 
@@ -671,7 +718,10 @@ def cmd_default(args: argparse.Namespace) -> int:
         reg_path, patterns, out_dir
     )
     print(f"Found Idle Hero TD save: {reg_path}")
-    print("Identity fields are obfuscated automatically (safe to share).")
+    print(
+        "Known identity fields are obfuscated automatically "
+        "(best-effort; review before sharing)."
+    )
     print(f"Saved files to: {out_dir}")
     print(f"  - {json_path.name}")
     print(f"  - {readable_path.name}")
@@ -683,7 +733,7 @@ def cmd_default(args: argparse.Namespace) -> int:
 def cmd_info(args: argparse.Namespace) -> int:
     reg_path = find_user_reg(args.reg)
     patterns = resolve_obfuscation(args.obfuscate, args.no_obfuscate)
-    _, _, entries = _load_registry(reg_path)
+    entries = _load_registry(reg_path)
     save_entry = get_entry(entries, NEW_USER_DATA_NAME)
     save_obj = decode_save_blob(save_entry.data or b"")
 
@@ -809,6 +859,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not argv:
         argv = ["default"]
     elif argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        if any(
+            arg in ("--no-obfuscate", "--obfuscate")
+            or arg.startswith("--obfuscate=")
+            for arg in argv
+        ):
+            print(
+                "error: obfuscation cannot be disabled in default mode; "
+                "use 'extract --no-obfuscate' explicitly to opt out.",
+                file=sys.stderr,
+            )
+            return 2
         argv = ["default", *argv]
     parser = build_parser()
     args = parser.parse_args(argv)

@@ -54,6 +54,13 @@ def make_reg_text(save_obj: dict, extra_entries: list[str] | None = None) -> str
     return "\n".join(lines)
 
 
+def read_reg_export(path: Path) -> str:
+    data = path.read_bytes()
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le")
+    return data.decode("utf-8")
+
+
 SAMPLE_SAVE = {
     "playerName": "Nezor",
     "lastDeviceIdentifier": "deadbeef-device-id",
@@ -96,6 +103,17 @@ class FakeRegMixin:
         return tool.decode_save_blob(entry.data)
 
 
+class ParsingTests(unittest.TestCase):
+    def test_read_text_preserves_crlf_without_pathlib_newline_arg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.reg"
+            path.write_bytes(b"a\r\nb\r\n")
+            self.assertEqual(tool.read_text(path), "a\r\nb\r\n")
+
+    def test_unescape_reg_name_single_pass(self):
+        self.assertEqual(tool._unescape_reg_name(r'a\\b\"c'), 'a\\b"c')
+
+
 class ExtractTests(FakeRegMixin, unittest.TestCase):
     def test_extract_obfuscates_identity_by_default(self):
         out = self.extract()
@@ -112,9 +130,7 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
         readable = (out / "IdleHeroTD-key-readable.txt").read_text(
             encoding="utf-8"
         )
-        reg_export = (out / "IdleHeroTD-HKCU.reg").read_text(
-            encoding="utf-8"
-        )
+        reg_export = read_reg_export(out / "IdleHeroTD-HKCU.reg")
         for secret in (
             "Nezor",
             "deadbeef-device-id",
@@ -132,7 +148,10 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
 
     def test_obfuscated_reg_contains_valid_placeholder_save_blob(self):
         out = self.extract()
-        reg_export = (out / "IdleHeroTD-HKCU.reg").read_text(encoding="utf-8")
+        reg_export = read_reg_export(out / "IdleHeroTD-HKCU.reg")
+        self.assertTrue(
+            (out / "IdleHeroTD-HKCU.reg").read_bytes().startswith(b"\xff\xfe")
+        )
         lines = reg_export.splitlines()
         match_index = next(
             (
@@ -184,7 +203,8 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
     def test_custom_obfuscate_fields(self):
         out = self.extract("--obfuscate", "resGold,lastDeviceIdentifier")
         decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
-        self.assertEqual(decoded["resGold"], "OBFUSCATED_resGold")
+        self.assertEqual(decoded["resGold"], 0)
+        self.assertIs(type(decoded["resGold"]), int)
         self.assertEqual(
             decoded["lastDeviceIdentifier"],
             "OBFUSCATED_lastDeviceIdentifier",
@@ -195,7 +215,100 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
         out = self.extract("--obfuscate", "identity,resGold")
         decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
         self.assertEqual(decoded["playerName"], "OBFUSCATED_playerName")
-        self.assertEqual(decoded["resGold"], "OBFUSCATED_resGold")
+        self.assertEqual(decoded["resGold"], 0)
+        self.assertIs(type(decoded["resGold"]), int)
+
+    def test_player_name_suffixed_registry_entry_is_obfuscated(self):
+        self.reg.write_text(
+            make_reg_text(
+                SAMPLE_SAVE,
+                extra_entries=[f'"playerName_h12345"={hex_ascii("Nezor")}'],
+            ),
+            encoding="utf-8",
+        )
+        out = self.extract()
+        readable = (out / "IdleHeroTD-key-readable.txt").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("Nezor", readable)
+        self.assertIn("OBFUSCATED_playerName", readable)
+
+    def test_unmatched_registry_entry_uuid_is_still_scrubbed(self):
+        uuid = "deadbeef-1111-2222-3333-444455556666"
+        self.reg.write_text(
+            make_reg_text(
+                SAMPLE_SAVE,
+                extra_entries=[f'"{uuid}.other_h1"=dword:00000005'],
+            ),
+            encoding="utf-8",
+        )
+        out = self.extract()
+        readable = (out / "IdleHeroTD-key-readable.txt").read_text(
+            encoding="utf-8"
+        )
+        reg_export = read_reg_export(out / "IdleHeroTD-HKCU.reg")
+        self.assertNotIn(uuid, readable)
+        self.assertNotIn(uuid, reg_export)
+        self.assertIn("OBFUSCATED-id.other_h1", reg_export)
+
+    def test_multiline_other_values_are_preserved_and_obfuscated(self):
+        self.reg.write_text(
+            make_reg_text(
+                SAMPLE_SAVE,
+                extra_entries=[
+                    '"Multiline"=hex(2):41,00,\\',
+                    "  42,00",
+                    '"SecretMultiline"=hex(2):53,00,\\',
+                    "  45,00",
+                ],
+            ),
+            encoding="utf-8",
+        )
+        raw_out = self.extract("--no-obfuscate")
+        raw_readable = (
+            raw_out / "IdleHeroTD-key-readable.txt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("hex(2):41,00,42,00", raw_readable)
+        self.assertIn("hex(2):53,00,45,00", raw_readable)
+
+        out = self.root / "obf-out"
+        rc = tool.main(
+            [
+                "extract",
+                "--reg",
+                str(self.reg),
+                "--out",
+                str(out),
+                "--obfuscate",
+                "SecretMultiline",
+            ]
+        )
+        self.assertEqual(rc, 0)
+        readable = (out / "IdleHeroTD-key-readable.txt").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("hex(2):41,00,42,00", readable)
+        self.assertNotIn("hex(2):53,00,45,00", readable)
+        self.assertIn("OBFUSCATED_SecretMultiline", readable)
+
+    def test_obfuscate_json_preserves_scalar_and_container_types(self):
+        value = {
+            "secretText": "abc",
+            "secretInt": 12,
+            "secretBool": True,
+            "secretDict": {"n": 5, "s": "x"},
+            "keep": 7,
+        }
+        result = tool.obfuscate_json(
+            value,
+            ["secretText", "secretInt", "secretBool", "secretDict"],
+        )
+        self.assertEqual(result["secretText"], "OBFUSCATED_secretText")
+        self.assertEqual(result["secretInt"], 0)
+        self.assertIs(type(result["secretInt"]), int)
+        self.assertIs(result["secretBool"], False)
+        self.assertEqual(result["secretDict"], {"n": 0, "s": "OBFUSCATED_s"})
+        self.assertEqual(result["keep"], 7)
 
     def test_gameplay_token_fields_are_not_obfuscated_by_default(self):
         out = self.extract()
@@ -240,6 +353,17 @@ class DefaultCommandTests(FakeRegMixin, unittest.TestCase):
                 rc = tool.main()
         self.assertEqual(rc, 0)
         self.assertTrue((out / "save_decoded.json").is_file())
+
+
+    def test_implicit_default_rejects_obfuscation_opt_out_clearly(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        buffer = StringIO()
+        with redirect_stderr(buffer):
+            rc = tool.main(["--no-obfuscate"])
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot be disabled in default mode", buffer.getvalue())
 
 
 class ReadOnlyTests(FakeRegMixin, unittest.TestCase):
