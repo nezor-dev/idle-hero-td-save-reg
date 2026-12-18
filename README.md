@@ -44,6 +44,13 @@ If auto-detection fails, tell it where `user.reg` is:
   inspected or shared for simulation without exposing account/session
   identifiers. Obfuscation is opt-out only via an explicit argument.
 
+## For simulator / optimizer developers
+
+If you maintain a website or tool that accepts Idle Hero TD save exports, see
+[NOTE_FOR_SIMULATOR_DEVELOPERS.md](NOTE_FOR_SIMULATOR_DEVELOPERS.md) for the
+integration format, the reason the registry key must be extracted, and why
+identity obfuscation is enabled by default.
+
 ## Registry path
 
 On Linux/Proton the live save lives at:
