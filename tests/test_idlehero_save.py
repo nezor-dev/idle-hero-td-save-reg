@@ -167,6 +167,45 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
         self.assertEqual(decoded["prestigeUltimusTokens"], 10)
 
 
+class EasyCommandTests(FakeRegMixin, unittest.TestCase):
+    def test_easy_command_writes_default_obfuscated_exports(self):
+        out = self.root / "easy-out"
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            rc = tool.main(
+                ["easy", "--reg", str(self.reg), "--out", str(out)]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue((out / "save_decoded.json").is_file())
+        self.assertTrue((out / "IdleHeroTD-key-readable.txt").is_file())
+        self.assertTrue((out / "IdleHeroTD-HKCU.reg").is_file())
+        decoded = json.loads(
+            (out / "save_decoded.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
+        self.assertEqual(
+            decoded["lastDeviceIdentifier"],
+            "<OBFUSCATED:lastDeviceIdentifier>",
+        )
+        self.assertIn("Done!", buffer.getvalue())
+
+    def test_no_command_defaults_to_easy(self):
+        out = self.root / "default-out"
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with mock.patch.object(
+            sys, "argv", ["idlehero_save.py", "--reg", str(self.reg), "--out", str(out)]
+        ):
+            with redirect_stdout(StringIO()):
+                rc = tool.main()
+        self.assertEqual(rc, 0)
+        self.assertTrue((out / "save_decoded.json").is_file())
+
+
 class ReadOnlyTests(FakeRegMixin, unittest.TestCase):
     def test_extract_and_info_do_not_modify_registry(self):
         before = self.reg.read_bytes()

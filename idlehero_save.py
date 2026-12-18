@@ -567,23 +567,26 @@ def cmd_path(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_extract(args: argparse.Namespace) -> int:
-    reg_path = find_user_reg(args.reg)
-    patterns = resolve_obfuscation(args.obfuscate, args.no_obfuscate)
+def perform_extract(
+    reg_path: Path,
+    patterns: list[str],
+    out_dir: Path,
+    compact: bool = False,
+) -> tuple[Path, Path, Path]:
     _, _, entries = _load_registry(reg_path)
     save_entry = get_entry(entries, NEW_USER_DATA_NAME)
     save_obj = decode_save_blob(save_entry.data or b"")
     exported = obfuscate_json(save_obj, patterns)
 
-    out_dir = Path(args.out).expanduser()
+    out_dir = Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     json_path = out_dir / "save_decoded.json"
     readable_path = out_dir / "IdleHeroTD-key-readable.txt"
     reg_export_path = out_dir / "IdleHeroTD-HKCU.reg"
 
-    indent = None if args.compact else 2
-    separators = (",", ":") if args.compact else None
+    indent = None if compact else 2
+    separators = (",", ":") if compact else None
     json_text = json.dumps(
         exported, ensure_ascii=False, indent=indent, separators=separators
     )
@@ -593,6 +596,15 @@ def cmd_extract(args: argparse.Namespace) -> int:
     )
     write_private_file(
         reg_export_path, format_windows_reg(entries, patterns)
+    )
+    return json_path, readable_path, reg_export_path
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    reg_path = find_user_reg(args.reg)
+    patterns = resolve_obfuscation(args.obfuscate, args.no_obfuscate)
+    json_path, readable_path, reg_export_path = perform_extract(
+        reg_path, patterns, Path(args.out), compact=args.compact
     )
 
     mode = (
@@ -611,6 +623,24 @@ def cmd_extract(args: argparse.Namespace) -> int:
             "default. The output is for inspection/simulation and is not a "
             "valid raw save-file import."
         )
+    return 0
+
+
+def cmd_easy(args: argparse.Namespace) -> int:
+    """One-command default extraction for non-technical users."""
+    reg_path = find_user_reg(args.reg)
+    patterns = resolve_obfuscation(["identity"], False)
+    out_dir = Path(args.out).expanduser()
+    json_path, readable_path, reg_export_path = perform_extract(
+        reg_path, patterns, out_dir
+    )
+    print(f"Found Idle Hero TD save: {reg_path}")
+    print("Identity fields are obfuscated automatically (safe to share).")
+    print(f"Saved files to: {out_dir}")
+    print(f"  - {json_path.name}")
+    print(f"  - {readable_path.name}")
+    print(f"  - {reg_export_path.name}")
+    print("Done! No save files were changed.")
     return 0
 
 
@@ -686,6 +716,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    easy_parser = subparsers.add_parser(
+        "easy",
+        help="Easy default export (obfuscated, read-only, recommended)",
+    )
+    easy_parser.add_argument(
+        "--reg", metavar="PATH", help="Override user.reg path"
+    )
+    easy_parser.add_argument(
+        "--out",
+        default=str(Path.home() / "idle-hero-td-save"),
+        metavar="DIR",
+        help="Output directory (default: ~/idle-hero-td-save)",
+    )
+    easy_parser.set_defaults(func=cmd_easy)
+
     path_parser = subparsers.add_parser(
         "path", help="Print the detected Proton/Wine user.reg path"
     )
@@ -723,6 +768,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        argv = ["easy"]
+    elif argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        argv = ["easy", *argv]
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -7,6 +7,32 @@ file (`user.reg`).
 It is intentionally **read-only**: it extracts data for inspection, analysis,
 and simulation, and never modifies `user.reg` or the game save.
 
+## Easy usage (recommended)
+
+If you just want to read/export your Idle Hero TD save without learning flags,
+make the script executable once and run it with no arguments:
+
+```bash
+chmod +x idlehero_save.py
+./idlehero_save.py
+```
+
+This is the same as running the `easy` command:
+
+```bash
+./idlehero_save.py easy
+```
+
+It automatically finds the save, obfuscates identity fields, and writes the
+read-only exports to `~/idle-hero-td-save/`. It never modifies the game save and
+works even while the game is running.
+
+If auto-detection fails, tell it where `user.reg` is:
+
+```bash
+./idlehero_save.py easy --reg /path/to/user.reg
+```
+
 ## Features
 
 - Auto-detects the game's Proton prefix `user.reg` across Steam libraries
