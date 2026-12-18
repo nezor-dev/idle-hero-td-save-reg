@@ -7,7 +7,7 @@ file (`user.reg`).
 It is intentionally **read-only**: it extracts data for inspection, analysis,
 and simulation, and never modifies `user.reg` or the game save.
 
-## Easy usage (recommended)
+## Default usage (recommended)
 
 If you just want to read/export your Idle Hero TD save without learning flags,
 make the script executable once and run it with no arguments:
@@ -17,10 +17,10 @@ chmod +x idlehero_save.py
 ./idlehero_save.py
 ```
 
-This is the same as running the `easy` command:
+This is the same as running the `default` command:
 
 ```bash
-./idlehero_save.py easy
+./idlehero_save.py default
 ```
 
 It automatically finds the save, obfuscates identity fields, and writes the
@@ -30,7 +30,7 @@ works even while the game is running.
 If auto-detection fails, tell it where `user.reg` is:
 
 ```bash
-./idlehero_save.py easy --reg /path/to/user.reg
+./idlehero_save.py default --reg /path/to/user.reg
 ```
 
 ## Features

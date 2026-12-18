@@ -167,16 +167,16 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
         self.assertEqual(decoded["prestigeUltimusTokens"], 10)
 
 
-class EasyCommandTests(FakeRegMixin, unittest.TestCase):
-    def test_easy_command_writes_default_obfuscated_exports(self):
-        out = self.root / "easy-out"
+class DefaultCommandTests(FakeRegMixin, unittest.TestCase):
+    def test_default_command_writes_default_obfuscated_exports(self):
+        out = self.root / "default-out"
         from contextlib import redirect_stdout
         from io import StringIO
 
         buffer = StringIO()
         with redirect_stdout(buffer):
             rc = tool.main(
-                ["easy", "--reg", str(self.reg), "--out", str(out)]
+                ["default", "--reg", str(self.reg), "--out", str(out)]
             )
         self.assertEqual(rc, 0)
         self.assertTrue((out / "save_decoded.json").is_file())
@@ -192,7 +192,7 @@ class EasyCommandTests(FakeRegMixin, unittest.TestCase):
         )
         self.assertIn("Done!", buffer.getvalue())
 
-    def test_no_command_defaults_to_easy(self):
+    def test_no_command_defaults_to_default(self):
         out = self.root / "default-out"
         from contextlib import redirect_stdout
         from io import StringIO

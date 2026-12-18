@@ -626,7 +626,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_easy(args: argparse.Namespace) -> int:
+def cmd_default(args: argparse.Namespace) -> int:
     """One-command default extraction for non-technical users."""
     reg_path = find_user_reg(args.reg)
     patterns = resolve_obfuscation(["identity"], False)
@@ -716,20 +716,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    easy_parser = subparsers.add_parser(
-        "easy",
-        help="Easy default export (obfuscated, read-only, recommended)",
+    default_parser = subparsers.add_parser(
+        "default",
+        help="Default export (obfuscated, read-only, recommended)",
     )
-    easy_parser.add_argument(
+    default_parser.add_argument(
         "--reg", metavar="PATH", help="Override user.reg path"
     )
-    easy_parser.add_argument(
+    default_parser.add_argument(
         "--out",
         default=str(Path.home() / "idle-hero-td-save"),
         metavar="DIR",
         help="Output directory (default: ~/idle-hero-td-save)",
     )
-    easy_parser.set_defaults(func=cmd_easy)
+    default_parser.set_defaults(func=cmd_default)
 
     path_parser = subparsers.add_parser(
         "path", help="Print the detected Proton/Wine user.reg path"
@@ -771,9 +771,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
-        argv = ["easy"]
+        argv = ["default"]
     elif argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
-        argv = ["easy", *argv]
+        argv = ["default", *argv]
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
