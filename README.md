@@ -110,8 +110,9 @@ The live `user.reg` is never modified.
 
 Identity obfuscation is **enabled by default** using the `identity` preset:
 player name/ID, session tokens, Unity cloud/session/installation IDs, device
-identifier, account/email-like fields. Matching values are replaced with safe
-placeholders such as `<OBFUSCATED:playerName>`.
+identifier, account/email-like fields. Matching values are replaced with safe,
+importer-friendly placeholders such as `OBFUSCATED_playerName` (ASCII letters,
+digits and underscores only).
 
 This is meant to protect your data when using exported data with third-party
 tools/sites or sharing it for simulation.
@@ -138,10 +139,12 @@ Presets accepted by `--obfuscate` (repeatable, comma-separated):
 - `none` / `off` / `raw` — disable obfuscation
 - any field name or glob, e.g. `playerName`, `resGold`, `*session*`
 
-`--no-obfuscate` is the explicit opt-out flag. When obfuscation is active, the raw
-`NewUserData` blob in `.reg`/readable exports is also hidden so identity data
-inside the encoded save cannot leak. An obfuscated `.reg` export is therefore
-for inspection/simulation only and is not a raw importable save file.
+`--no-obfuscate` is the explicit opt-out flag. When obfuscation is active, the
+`NewUserData` value in `IdleHeroTD-HKCU.reg` is re-encoded from the obfuscated
+JSON (still valid base64 + gzip). This keeps the `.reg` usable for simulation
+and compatible web importers while ensuring your real identity values never
+leave the machine. UUID prefixes in identity-bearing registry entry names are
+hidden as well.
 
 Keep any `--no-obfuscate` output private: it contains session tokens and
 account/device identifiers.

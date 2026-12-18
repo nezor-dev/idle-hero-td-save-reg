@@ -2,6 +2,7 @@ import base64
 import gzip
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -100,10 +101,10 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
         out = self.extract()
         save_json = (out / "save_decoded.json").read_text(encoding="utf-8")
         decoded = json.loads(save_json)
-        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
+        self.assertEqual(decoded["playerName"], "OBFUSCATED_playerName")
         self.assertEqual(
             decoded["lastDeviceIdentifier"],
-            "<OBFUSCATED:lastDeviceIdentifier>",
+            "OBFUSCATED_lastDeviceIdentifier",
         )
         self.assertEqual(decoded["resGold"], 123)
         self.assertEqual(decoded["prestigeUltimusTokens"], 10)
@@ -122,11 +123,46 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
             "cloud-user-999",
             "unity-session-777",
             "install-555",
+            "83d0696a-bc69-423c-9409-8cd06a9c69e2",
             "H4sI",
         ):
             self.assertNotIn(secret, save_json)
             self.assertNotIn(secret, readable)
             self.assertNotIn(secret, reg_export)
+
+    def test_obfuscated_reg_contains_valid_placeholder_save_blob(self):
+        out = self.extract()
+        reg_export = (out / "IdleHeroTD-HKCU.reg").read_text(encoding="utf-8")
+        lines = reg_export.splitlines()
+        match_index = next(
+            (
+                i
+                for i, line in enumerate(lines)
+                if re.match(r'^"NewUserData_h\d+"=hex:', line)
+            ),
+            None,
+        )
+        self.assertIsNotNone(match_index)
+        hex_blob = lines[match_index].split("=hex:", 1)[1]
+        cursor = match_index + 1
+        while hex_blob.rstrip().endswith("\\"):
+            hex_blob = hex_blob.rstrip()[:-1] + lines[cursor].strip()
+            cursor += 1
+        hex_blob = hex_blob.replace(",", "").replace(" ", "").replace("\t", "")
+        blob = bytes.fromhex(hex_blob)
+        decoded = tool.decode_save_blob(blob)
+        self.assertEqual(decoded["playerName"], "OBFUSCATED_playerName")
+        self.assertEqual(
+            decoded["lastDeviceIdentifier"],
+            "OBFUSCATED_lastDeviceIdentifier",
+        )
+        self.assertEqual(decoded["resGold"], 123)
+        self.assertEqual(decoded["prestigeUltimusTokens"], 10)
+        # Web importers accept playerName only when it is a short string with
+        # no angle brackets or control characters.
+        name = decoded["playerName"]
+        self.assertLessEqual(len(name), 32)
+        self.assertNotRegex(name, r"[<>\x00-\x1f]")
 
     def test_no_obfuscate_explicit_opt_out_exports_raw(self):
         out = self.extract("--no-obfuscate")
@@ -148,18 +184,18 @@ class ExtractTests(FakeRegMixin, unittest.TestCase):
     def test_custom_obfuscate_fields(self):
         out = self.extract("--obfuscate", "resGold,lastDeviceIdentifier")
         decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
-        self.assertEqual(decoded["resGold"], "<OBFUSCATED:resGold>")
+        self.assertEqual(decoded["resGold"], "OBFUSCATED_resGold")
         self.assertEqual(
             decoded["lastDeviceIdentifier"],
-            "<OBFUSCATED:lastDeviceIdentifier>",
+            "OBFUSCATED_lastDeviceIdentifier",
         )
         self.assertEqual(decoded["playerName"], "Nezor")
 
     def test_identity_preset_can_be_combined_with_fields(self):
         out = self.extract("--obfuscate", "identity,resGold")
         decoded = json.loads((out / "save_decoded.json").read_text(encoding="utf-8"))
-        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
-        self.assertEqual(decoded["resGold"], "<OBFUSCATED:resGold>")
+        self.assertEqual(decoded["playerName"], "OBFUSCATED_playerName")
+        self.assertEqual(decoded["resGold"], "OBFUSCATED_resGold")
 
     def test_gameplay_token_fields_are_not_obfuscated_by_default(self):
         out = self.extract()
@@ -185,10 +221,10 @@ class DefaultCommandTests(FakeRegMixin, unittest.TestCase):
         decoded = json.loads(
             (out / "save_decoded.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(decoded["playerName"], "<OBFUSCATED:playerName>")
+        self.assertEqual(decoded["playerName"], "OBFUSCATED_playerName")
         self.assertEqual(
             decoded["lastDeviceIdentifier"],
-            "<OBFUSCATED:lastDeviceIdentifier>",
+            "OBFUSCATED_lastDeviceIdentifier",
         )
         self.assertIn("Done!", buffer.getvalue())
 
@@ -259,7 +295,7 @@ class DetectionTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             output = buffer.getvalue()
             self.assertIn("Idle Hero TD", output)
-            self.assertIn("<OBFUSCATED:playerName>", output)
+            self.assertIn("OBFUSCATED_playerName", output)
             self.assertNotIn("Nezor", output)
 
 

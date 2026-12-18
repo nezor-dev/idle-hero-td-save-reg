@@ -61,8 +61,8 @@ DEFAULT_IDENTITY_PATTERNS = [
     "*email*",
 ]
 
-OBFUSCATED_PREFIX = "<OBFUSCATED"
-OBFUSCATED_SUFFIX = ">"
+OBFUSCATED_PREFIX = "OBFUSCATED_"
+MAX_PLACEHOLDER_LENGTH = 32
 
 
 class SaveToolError(Exception):
@@ -133,7 +133,26 @@ def matches_any(name: str, patterns: Iterable[str]) -> bool:
 
 
 def placeholder_for(name: str) -> str:
-    return f"{OBFUSCATED_PREFIX}:{name}{OBFUSCATED_SUFFIX}"
+    """Return a safe, game/site-compatible placeholder string for a field.
+
+    Placeholders are limited to 32 ASCII characters and use only ``[A-Za-z0-9_]``
+    so consumers such as web save importers accept them as ordinary strings.
+    """
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", name)
+    room = MAX_PLACEHOLDER_LENGTH - len(OBFUSCATED_PREFIX)
+    return f"{OBFUSCATED_PREFIX}{safe[:room]}"
+
+
+def obfuscate_registry_name(name: str, patterns: list[str]) -> str:
+    """Hide account-like UUIDs embedded in identity-bearing entry names."""
+    if not patterns or not matches_any(name, patterns):
+        return name
+    return re.sub(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        "OBFUSCATED-id",
+        name,
+    )
 
 
 def obfuscate_json(value: Any, patterns: list[str]) -> Any:
@@ -336,6 +355,15 @@ def decode_save_blob(data: bytes) -> dict[str, Any]:
     return obj
 
 
+def encode_save_blob(obj: dict[str, Any]) -> bytes:
+    """Encode JSON the same way the game stores NewUserData (base64 + gzip)."""
+    payload = json.dumps(
+        obj, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    compressed = gzip.compress(payload, mtime=0)
+    return base64.b64encode(compressed) + b"\x00"
+
+
 # ---------------------------------------------------------------------------
 # Steam / Proton path detection
 # ---------------------------------------------------------------------------
@@ -453,7 +481,7 @@ def format_readable_registry(
         "=" * 100,
     ]
     for entry in entries:
-        lines.append(entry.name)
+        lines.append(obfuscate_registry_name(entry.name, patterns))
         obfuscated = matches_any(entry.name, patterns)
         if entry.kind == "dword":
             lines.append(f"    type: REG_DWORD  size: 0x{entry.dword:08x}")
@@ -465,7 +493,7 @@ def format_readable_registry(
             if entry.name == NEW_USER_DATA_NAME:
                 if patterns:
                     lines.append(
-                        f"    value: '{placeholder_for(entry.name)}'"
+                        "    value: '<obfuscated save blob; see save_decoded.json>'"
                     )
                 else:
                     lines.append(
@@ -501,32 +529,40 @@ def format_windows_reg(entries: list[RegEntry], patterns: list[str]) -> str:
     ]
     for entry in entries:
         obfuscated = matches_any(entry.name, patterns)
+        output_name = obfuscate_registry_name(entry.name, patterns)
         if entry.kind == "dword":
             if obfuscated:
                 data = placeholder_for(entry.name).encode("utf-8") + b"\x00"
-                lines.extend(format_hex_value(entry.name, data))
+                lines.extend(format_hex_value(output_name, data))
             else:
                 lines.append(
-                    f'"{_escape_reg_name(entry.name)}"=dword:{entry.dword:08x}'
+                    f'"{_escape_reg_name(output_name)}"=dword:{entry.dword:08x}'
                 )
         elif entry.kind == "hex":
             data = entry.data or b""
-            hide_blob = entry.name == NEW_USER_DATA_NAME and bool(patterns)
-            if obfuscated or hide_blob:
+            if entry.name == NEW_USER_DATA_NAME and patterns:
+                # Keep NewUserData as a valid base64+gzip JSON save, but with
+                # identity fields replaced by safe placeholders so importers
+                # can still decode it.
+                obfuscated_save = obfuscate_json(
+                    decode_save_blob(data), patterns
+                )
+                data = encode_save_blob(obfuscated_save)
+            elif obfuscated:
                 data = placeholder_for(entry.name).encode("utf-8") + b"\x00"
-            lines.extend(format_hex_value(entry.name, data))
+            lines.extend(format_hex_value(output_name, data))
         elif entry.kind == "str":
             if obfuscated:
                 lines.append(
-                    f'"{_escape_reg_name(entry.name)}"="{placeholder_for(entry.name)}"'
+                    f'"{_escape_reg_name(output_name)}"="{placeholder_for(entry.name)}"'
                 )
             else:
                 lines.append(
-                    f'"{_escape_reg_name(entry.name)}"={entry.raw}'
+                    f'"{_escape_reg_name(output_name)}"={entry.raw}'
                 )
         else:
             lines.append(
-                f'"{_escape_reg_name(entry.name)}"={entry.raw}'
+                f'"{_escape_reg_name(output_name)}"={entry.raw}'
             )
     return "\r\n".join(lines) + "\r\n"
 
@@ -619,9 +655,9 @@ def cmd_extract(args: argparse.Namespace) -> int:
     print(f"Wrote {reg_export_path}")
     if patterns:
         print(
-            "Note: identity fields and the NewUserData blob are obfuscated by "
-            "default. The output is for inspection/simulation and is not a "
-            "valid raw save-file import."
+            "Note: identity fields are obfuscated with safe placeholders by "
+            "default. The obfuscated .reg keeps a valid simulation save in "
+            "NewUserData and does not contain your real identity values."
         )
     return 0
 
